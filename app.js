@@ -1134,7 +1134,6 @@ $('btn-speak').addEventListener('click', () => {
   const word = currentWord();
   if (word && !game.gameOver) {
     speakWord(word.en);
-    addTime(-0.5);
   }
 });
 
