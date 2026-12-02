@@ -720,6 +720,12 @@ function generateFirstWordChoices(correctWord, family) {
 // ===== Present Word =====
 function presentWord() {
   if (game.gameOver) return;
+  // A miss shown as "正解は…" must not look like the answer to the new question
+  if (game.lastMiss) {
+    const m = game.lastMiss;
+    $('last-answer').innerHTML = `<span class="la-miss">✗</span> 前の問題の正解 <span class="la-word">${m.en}</span> <span class="la-ph">${m.ph || ''}</span> <span class="la-ja">${m.ja}</span>`;
+    game.lastMiss = null;
+  }
   const fam = currentFamily();
   if (!fam || game.familyIdx >= game.families.length) { endGame(); return; }
   if (game.wordIdx >= fam.words.length) { nextFamily(); return; }
@@ -1005,6 +1011,7 @@ function handleChoice(chosen, correct, btn) {
 function revealAnswer(word, reason) {
   if (!word) return;
   game.missed.push({ en: word.en, ph: word.ph, ja: word.ja, reason });
+  game.lastMiss = word;
   const d = game.currentDiff;
   document.querySelectorAll('#word-letters .word-letter.blank').forEach((el, i) => {
     el.textContent = word.en.toLowerCase()[d.blankStart + i] || '';
