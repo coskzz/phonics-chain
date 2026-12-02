@@ -545,6 +545,7 @@ function startGame() {
 
   game = {
     families,
+    missed: [],
     familyIdx: 0,
     wordIdx: 0,
     chain: [],
@@ -609,7 +610,18 @@ function startTimer() {
     if (game.timeLeft <= 0) {
       clearInterval(gameTimer);
       clearInterval(tickTimer);
-      endGame();
+      // Time's up mid-question: show the answer for a moment, then go to results
+      if (game.answering) {
+        game.answering = false;
+        document.querySelectorAll('.choice-btn').forEach(b => {
+          b.classList.add('disabled');
+          if (b.textContent === game.currentDiff.chunk) b.classList.add('correct');
+        });
+        revealAnswer(currentWord(), 'timeout');
+        setTimeout(endGame, 1300);
+      } else {
+        endGame();
+      }
     }
   }, 50);
 
@@ -974,13 +986,33 @@ function handleChoice(chosen, correct, btn) {
     const contR = $('game-container').getBoundingClientRect();
     emitEdgeParticles(contR.width, contR.height, 8, ['#ef4444','#f97316','#fca5a5'], 3);
 
+    // Show the right word, and stop the clock while it is on screen
+    revealAnswer(word, 'wrong');
+    clearInterval(gameTimer); clearInterval(tickTimer);
     setTimeout(() => {
+      if (game.gameOver) return;
+      if (game.timeLeft <= 0) { endGame(); return; }
+      startTimer();
       game.chainLen = 0;
       $('game-chain-count').textContent = '0';
       $('chain-visual').innerHTML = '';
       nextFamily();
-    }, 500);
+    }, 1100);
   }
+}
+
+// Fill the blank with the correct letter and show "正解は word /ph/ 意味" under the question
+function revealAnswer(word, reason) {
+  if (!word) return;
+  game.missed.push({ en: word.en, ph: word.ph, ja: word.ja, reason });
+  const d = game.currentDiff;
+  document.querySelectorAll('#word-letters .word-letter.blank').forEach((el, i) => {
+    el.textContent = word.en.toLowerCase()[d.blankStart + i] || '';
+    el.classList.add('revealed');
+  });
+  const la = $('last-answer');
+  la.innerHTML = `<span class="la-miss">${reason === 'timeout' ? '時間切れ' : '✗'}</span> 正解は <span class="la-word">${word.en}</span> <span class="la-ph">${word.ph || ''}</span> <span class="la-ja">${word.ja}</span>`;
+  la.classList.remove('pop'); void la.offsetWidth; la.classList.add('pop');
 }
 
 function nextFamily() {
@@ -1196,6 +1228,13 @@ async function endGame() {
   } else {
     $('results-stretch').innerHTML = '';
   }
+
+  const missedHtml = game.missed.length
+    ? '<div class="results-missed"><div class="rm-title">まちがえた単語</div>' + game.missed.map(m =>
+        `<div class="rm-item"><span class="rm-word">${m.en}</span> <span class="rm-ph">${m.ph || ''}</span><span class="rm-ja">${m.ja}${m.reason === 'timeout' ? '（時間切れ）' : ''}</span></div>`).join('') + '</div>'
+    : '';
+  document.querySelector('.results-missed')?.remove();
+  if (missedHtml) $('results-stretch').insertAdjacentHTML('beforebegin', missedHtml);
 
   if (game.discoveredWords.length > 0) {
     $('results-words').innerHTML = game.discoveredWords.map(w => {
