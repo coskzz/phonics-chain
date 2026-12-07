@@ -47,7 +47,7 @@ const VOWEL_CLUSTERS = {
 function isVowelChunk(chunk) {
   return chunk.split('').every(c => VOWELS.has(c));
 }
-const GAME_TIME = 20;
+const GAME_TIME = 30;
 const TIME_BONUS_CORRECT = 1;
 const TIME_BONUS_CHAIN = 2;
 const TIME_PENALTY_WRONG = 5;
