@@ -495,6 +495,7 @@ function enterHome() {
     const word = ALL_WORDS.find(aw => aw.en === last);
     $('recent-stretch-text').textContent = `${last} (${EIKEN_LABELS[word.eiken]}) を読めた！`;
   }
+  updateReviewCard();
   setActiveTab('home');
 }
 
@@ -529,6 +530,58 @@ let gameTimer = null;
 let tickTimer = null;
 
 $('btn-play').addEventListener('click', () => startGame());
+$('btn-review')?.addEventListener('click', () => startReview());
+
+// ===== Missed words (まちがえた問題) =====
+// Stored as "familyId::word". Logged-in users: Firestore users.missedWords. Guests: this device only.
+const GUEST_MISSED_KEY = 'pc_guest_missed';
+function missedKey(famId, en) { return famId + '::' + en; }
+function getMissedList() {
+  if (isGuest) {
+    try { return JSON.parse(localStorage.getItem(GUEST_MISSED_KEY) || '[]'); } catch (e) { return []; }
+  }
+  return (userDoc && userDoc.missedWords) || [];
+}
+async function saveMissedChanges(added, removed) {
+  const addSet = new Set(added.filter(k => !removed.includes(k)));
+  const remSet = new Set(removed);
+  if (!addSet.size && !remSet.size) return;
+  const next = [...new Set([...getMissedList(), ...addSet])].filter(k => !remSet.has(k));
+  if (isGuest) {
+    try { localStorage.setItem(GUEST_MISSED_KEY, JSON.stringify(next)); } catch (e) {}
+    return;
+  }
+  if (!currentUser || !userDoc) return;
+  userDoc.missedWords = next;
+  try {
+    const ref = db.collection('users').doc(currentUser.uid);
+    if (addSet.size) await ref.update({ missedWords: firebase.firestore.FieldValue.arrayUnion(...addSet) });
+    if (remSet.size) await ref.update({ missedWords: firebase.firestore.FieldValue.arrayRemove(...remSet) });
+  } catch (e) { console.error('Missed save error:', e); }
+}
+// Turn saved keys into questions: the word plus its family (so the previous word can be shown above)
+function buildReviewItems() {
+  const fams = {};
+  playableFamilies().forEach(f => { fams[f.id] = f; });
+  const items = [];
+  for (const key of getMissedList()) {
+    const [famId, en] = key.split('::');
+    const fam = fams[famId];
+    if (!fam) continue;
+    const idx = fam.words.findIndex(w => w.en === en);
+    if (idx < 0) continue;
+    items.push({ key, fam, idx });
+  }
+  return shuffleArray(items);
+}
+function updateReviewCard() {
+  const card = $('btn-review');
+  if (!card) return;
+  const n = buildReviewItems().length;
+  $('review-count').textContent = n;
+  card.classList.toggle('disabled', n === 0);
+  $('review-desc').textContent = n === 0 ? 'まちがえた単語はまだないよ' : '正解したらリストから消える！';
+}
 
 function startGame() {
   const allFamilies = playableFamilies();
@@ -542,12 +595,26 @@ function startGame() {
     ...shuffleArray(allFamilies.slice(third * 2)),
   ];
   if (families.length === 0) return;
+  beginGame('normal', families, null);
+}
 
+function startReview() {
+  const items = buildReviewItems();
+  if (items.length === 0) return;
+  beginGame('review', items.map(it => it.fam), items);
+}
+
+function beginGame(mode, families, reviewItems) {
   game = {
+    mode,
+    reviewItems,
+    reviewTotal: reviewItems ? reviewItems.length : 0,
+    newMissedKeys: [],
+    clearedKeys: [],
     families,
     missed: [],
     familyIdx: 0,
-    wordIdx: 0,
+    wordIdx: reviewItems ? reviewItems[0].idx : 0,
     chain: [],
     chainLen: 0,
     maxChain: 0,
@@ -735,7 +802,9 @@ function presentWord() {
   const isFirst = game.wordIdx === 0;
 
   // Family label + progress
-  $('word-family').textContent = `${fam.theme}  (${game.wordIdx + 1}/${fam.words.length})`;
+  $('word-family').textContent = game.mode === 'review'
+    ? `まちがえた問題  残り ${game.reviewTotal - game.clearedKeys.length}  ・ ${fam.theme}`
+    : `${fam.theme}  (${game.wordIdx + 1}/${fam.words.length})`;
   $('word-meaning').textContent = word.pos ? `${word.ja}（${word.pos}）` : word.ja;
 
   // Blank 1 letter outside the family's shared pattern
@@ -955,6 +1024,13 @@ function handleChoice(chosen, correct, btn) {
     // Speak the word
     speakWord(word.en);
 
+    if (game.mode === 'review') {
+      const k = missedKey(currentFamily().id, word.en);
+      if (!game.clearedKeys.includes(k)) game.clearedKeys.push(k);
+      setTimeout(() => nextReviewItem(), 350);
+      return;
+    }
+
     // Next word quickly
     setTimeout(() => {
       game.wordIdx++;
@@ -1011,6 +1087,11 @@ function handleChoice(chosen, correct, btn) {
 function revealAnswer(word, reason) {
   if (!word) return;
   game.missed.push({ en: word.en, ph: word.ph, ja: word.ja, reason });
+  const fam = currentFamily();
+  if (fam) {
+    const k = missedKey(fam.id, word.en);
+    if (!game.newMissedKeys.includes(k)) game.newMissedKeys.push(k);
+  }
   game.lastMiss = word;
   const d = game.currentDiff;
   document.querySelectorAll('#word-letters .word-letter.blank').forEach((el, i) => {
@@ -1024,6 +1105,7 @@ function revealAnswer(word, reason) {
 
 function nextFamily() {
   if (game.gameOver) return;
+  if (game.mode === 'review') { nextReviewItem(); return; }
   game.familyIdx++;
   game.wordIdx = 0;
   game.chainLen = 0;
@@ -1038,6 +1120,22 @@ function nextFamily() {
     game.families = [...shuffleArray(allF.slice(0, t)), ...shuffleArray(allF.slice(t, t * 2)), ...shuffleArray(allF.slice(t * 2))];
     game.familyIdx = 0;
   }
+  presentWord();
+}
+
+// Review mode: one question per missed word. When the list runs out, go round again with what is left.
+function nextReviewItem() {
+  if (game.gameOver) return;
+  game.reviewPos = (game.reviewPos || 0) + 1;
+  if (game.reviewPos >= game.reviewItems.length) {
+    const left = game.reviewItems.filter(it => !game.clearedKeys.includes(it.key));
+    if (left.length === 0) { endGame(); return; }
+    game.reviewItems = shuffleArray(left);
+    game.families = game.reviewItems.map(it => it.fam);
+    game.reviewPos = 0;
+  }
+  game.familyIdx = game.reviewPos;
+  game.wordIdx = game.reviewItems[game.reviewPos].idx;
   presentWord();
 }
 
@@ -1216,6 +1314,12 @@ async function endGame() {
                                     game.score >= 200 ? '👏 いい感じ！' : '💪 がんばった！';
 
   $('results-score-num').textContent = game.score;
+  if (game.mode === 'review') {
+    const left = game.reviewTotal - game.clearedKeys.length;
+    $('results-title').textContent = left === 0 ? '🏆 全部クリア！' : `✅ ${game.clearedKeys.length}語クリア！ 残り${left}語`;
+  }
+  // Missed list: add this game's misses, remove words answered right in review
+  saveMissedChanges(game.newMissedKeys, game.clearedKeys);
 
   $('results-stats').innerHTML = `
     <div class="result-stat"><div class="result-stat-num">${game.wordsCorrect}</div><div class="result-stat-label">正解</div></div>
@@ -1254,6 +1358,8 @@ async function endGame() {
 
   // Save to Firestore
   // Guests: keep this session's tries in memory so the score chart still works
+  // Review games use only words you missed, so they don't count toward high score / ranking / history
+  if (game.mode === 'review') return;
   if (isGuest && userDoc) {
     (userDoc.gameHistory = userDoc.gameHistory || []).push({
       date: new Date().toISOString(), score: game.score, correct: game.wordsCorrect,
@@ -1321,7 +1427,10 @@ function getWeekStart(dateStr) {
   return new Date(d.setDate(diff)).toISOString().slice(0, 10);
 }
 
-$('btn-retry').addEventListener('click', () => startGame());
+$('btn-retry').addEventListener('click', () => {
+  if (game.mode === 'review') { buildReviewItems().length ? startReview() : enterHome(); }
+  else startGame();
+});
 $('btn-results-home').addEventListener('click', () => enterHome());
 
 // ===== Encyclopedia =====
